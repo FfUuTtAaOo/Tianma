@@ -52,13 +52,16 @@ extern volatile ZERO_Params_t g_zero;
 #define PROTO_SN_ERR_FORMAT     0x01u   /* 长度或字符非法 */
 #define PROTO_SN_ERR_WRITE      0x02u   /* EEPROM 写失败 */
 
-/*: 固件版本 -> 0x06 回复 01 00 02
+/*: 固件版本 -> 0x06 回复 01 00 05
  *  01.00.00  首个完整协议版本(含 0x0A 写序列号)
  *  01.00.01  增加系数 k(20 04 / 0x38 序号 04), 修上电首帧丢失
- *  01.00.02  RX FIFO + DE 建立时间, 修上位机端口刚打开时首帧被吞 */
+ *  01.00.02  RX FIFO + DE 建立时间, 修上位机端口刚打开时首帧被吞
+ *  01.00.03  试验性的 0x39 乘 k 开关(已废弃, 不要使用)
+ *  01.00.04  数据帧改为 3 个 float(试验, 已废弃)
+ *  01.00.05  数据帧最终定为 2 个 float: 当前单位值 / 值×k */
 #define PROTO_VER_MAJOR         1u
 #define PROTO_VER_MINOR         0u
-#define PROTO_VER_PATCH         2u
+#define PROTO_VER_PATCH         5u
 
 void uart_process(void);
 
@@ -66,9 +69,11 @@ void uart_process(void);
  * 必须在 i2c_init() 之后调用。 */
 void rs485_init(void);
 
-/* 主循环每来一个新 ADC 采样调用一次(传清零后的电压 mV)。
+/* 主循环每来一个新 ADC 采样调用一次:
+ *   value_final  = 当前单位下已清零、已乘 k 的最终值(数据帧第 2 个 float)
+ * 数据帧另带一个不乘 k 的同单位值(第 1 个 float), 由本函数内部反推。
  * 连续发送 / 单次采集的应答都在这里按当前输出格式发出去。 */
-void rs485_report(float voltage_mv);
+void rs485_report(float value_final);
 
 float value_calu(float mv);
 

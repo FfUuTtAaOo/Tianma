@@ -19,7 +19,6 @@ static uint8_t  out_mode   = OUT_HEX;
 static uint8_t  meas_mode  = MEAS_KG;
 static uint8_t  stream_on;              /* 0x02 打开, 0x01 关闭 */
 static uint8_t  single_pend;            /* 0x03 请求, 等下一个新采样应答 */
-static float    latest_mv;
 
 /* y = a*x^2 + b*x + c, x 单位 mV, y 单位 kg; 最终输出再乘 k。
  * 默认 a=0,b=1,c=0,k=1: 未标定时直接输出电压读数, 写入系数后即按多项式换算。 */
@@ -344,38 +343,50 @@ static uint16_t fmt_coef_ascii(char *buf)
     return n;
 }
 
-float value_calu(float mv)
+/* 当前单位下的值, 不乘 k。数据帧第 1 个 float 用它。 */
+static float value_base(float mv)
 {
     float y = coef_a * mv * mv + coef_b * mv + coef_c;
-    float v;
 
     if (meas_mode == MEAS_MV) {
-        v = mv;                             /* 原始电压不做系数换算, 也不乘 k */
-    } else if (meas_mode == MEAS_N) {
-        v = y * GRAVITY * coef_k;
-    } else {
-        v = y * coef_k;
+        return mv;                          /* 原始电压不做系数换算 */
     }
-    return v;
+    if (meas_mode == MEAS_N) {
+        return y * GRAVITY;
+    }
+    return y;
+}
+
+float value_calu(float mv)
+{
+    if (meas_mode == MEAS_MV) {
+        return mv;                          /* 原始电压不乘 k */
+    }
+    return value_base(mv) * coef_k;
 }
 
 /* ============================== 数据发送 ============================== */
 
-static void send_value(uint8_t cmd, float v)
+/* 数据帧(HEX):
+ *   AA 55 <02/03> <值> <值×k> 0D 0A
+ *   2 个 float32 小端, 共 3+8+2 = 13 字节。
+ * ASCII 模式仍只发当前单位的最终值(乘 k), 保持 "channel: x.xxxxxx"。 */
+static void send_value(uint8_t cmd, float base, float final)
 {
     if (out_mode == OUT_ASCII) {
         char     buf[32];
-        uint16_t n = fmt_ascii(buf, v);
+        uint16_t n = fmt_ascii(buf, final);
         uart_send((const uint8_t *)buf, n);
     } else {
-        uint8_t frame[9];
+        uint8_t frame[13];
 
         frame[0] = PROTO_HEAD0;
         frame[1] = PROTO_HEAD1;
         frame[2] = cmd;
-        put_f32_le(&frame[3], v);
-        frame[7] = PROTO_TAIL0;
-        frame[8] = PROTO_TAIL1;
+        put_f32_le(&frame[3], base);
+        put_f32_le(&frame[7], final);
+        frame[11] = PROTO_TAIL0;
+        frame[12] = PROTO_TAIL1;
         uart_send(frame, sizeof(frame));
     }
 }
@@ -433,7 +444,7 @@ static uint8_t proto_len(uint8_t cmd)
         return 1u;
     }
     if (cmd == PROTO_CMD_COEF_READ) {
-        return 1u;                      /* 1B 序号: 01=a 02=b 03=c */
+        return 1u;                      /* 1B 序号: 01=a 02=b 03=c 04=k */
     }
     return 0u;
 }
@@ -527,7 +538,7 @@ static void proto_exec(void)
 
     case PROTO_CMD_VERSION:
     {
-        /* AA 55 86 01 00 02 0D 0A -> 版本 01.00.02 */
+        /* AA 55 86 01 00 05 0D 0A -> 版本 01.00.05 */
         uint8_t frame[8];
 
         frame[0] = PROTO_HEAD0;
@@ -768,16 +779,27 @@ void uart_process(void)
 
 /* ============================== 周期上报 ============================== */
 
-void rs485_report(float voltage_mv)
+void rs485_report(float value_final)
 {
-    latest_mv = voltage_mv;
+    float base = value_final;
+
+    /* 第 1 个 float 是「不乘 k」的值。由最终值反推, 这样清零偏移和
+     * 第 2 个 float 完全一致; k=0 时没法反推, 直接给 0。
+     * mV 模式本来就不乘 k, base 就等于最终值。 */
+    if (meas_mode != MEAS_MV) {
+        if ((coef_k > 1.0e-12f) || (coef_k < -1.0e-12f)) {
+            base = value_final / coef_k;
+        } else {
+            base = 0.0f;
+        }
+    }
 
     if (stream_on != 0u) {
-        send_value(PROTO_CMD_START, latest_mv);
+        send_value(PROTO_CMD_START, base, value_final);
     }
 
     if (single_pend != 0u) {
         single_pend = 0u;
-        send_value(PROTO_CMD_SINGLE, latest_mv);
+        send_value(PROTO_CMD_SINGLE, base, value_final);
     }
 }

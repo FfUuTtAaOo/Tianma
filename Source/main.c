@@ -37,7 +37,8 @@ volatile ZERO_Params_t g_zero = {
 #define UART_DEBUG          0
 
 /* 供 Debug 的 watch 窗口直接观察。volatile 防止被优化掉。 */
-volatile float g_fz_mv;                         /* 传感器输入电压(FZ) */
+volatile float g_fz_mv;                         /* 传感器原始输入电压(FZ), mV */
+volatile float g_fz_value;                      /* 当前单位下的最终值(含清零、含 k) */
 int32_t  fz_raw;
 
 uint32_t last_seq = 0;
@@ -99,25 +100,25 @@ int main(void)
         fz_raw = ((int32_t)dADCBuffer.ADC_Data << 8) >> 8;   /* AIN0 - AIN1 = FZ */
         /* 差分测量: Vin(mV) = 码/2^23 × Vref */
         g_fz_mv = (float)fz_raw / 8388608.0f * ADC_FULLSCALE_MV;
-        g_fz_mv = value_calu(g_fz_mv);
+        g_fz_value = value_calu(g_fz_mv);
 
         if (g_zero.zero_flag == 1) {
-            calib_zero_cale(g_fz_mv);
+            calib_zero_cale(g_fz_value);
         } else {
-            g_fz_mv -= g_zero.fz_zero_v;
+            g_fz_value -= g_zero.fz_zero_v;
         }
 
         /* ---- 4) 协议上报: 每来一个新采样(50Hz)处理一次 ----
-         * 连续发送/单次采集的应答都在这里按当前格式(HEX/ASCII)发出。
+         * 数据帧带两个值: 当前单位值(不乘 k) / 当前单位值×k。
          * 放在 uart_process 之前, 让刚收到的指令在下一拍就生效。 */
         if (g_adc_seq != last_seq) {
             last_seq = g_adc_seq;
 
-            rs485_report(g_fz_mv);
+            rs485_report(g_fz_value);
 
 #if (UART_DEBUG)
             /* 调试打印用整数, 避免 MicroLIB 浮点格式化的开销 */
-            printf("FZ =%dmV\r\n", (int)g_fz_mv);
+            printf("FZ =%dmV OUT=%d\r\n", (int)g_fz_mv, (int)g_fz_value);
 #endif
         }
 
